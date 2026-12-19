@@ -4,165 +4,316 @@ import type {
   IncidentDeliveryWorker,
   LeasedDelivery,
 } from "./types";
+import { ensure, text, whole, workerIssues } from "./rules";
 
-const DEFAULT_CLAIM_LIMIT = 20;
-const DEFAULT_LEASE_MS = 300_000;
-const DEFAULT_MAX_ERROR_LENGTH = 500;
-const DEFAULT_POLL_INTERVAL_MS = 60_000;
-const DEFAULT_RETRY_BASE_MS = 60_000;
-const DEFAULT_RETRY_MAX_MS = 3_600_000;
-
-const errorMessage = (error: unknown, maximumLength: number) =>
-  (error instanceof Error ? error.message : "Unknown delivery failure").slice(
-    0,
-    maximumLength,
+export function createIncidentDeliveryWorker<P>(
+  options: CreateIncidentDeliveryWorkerOptions<P>,
+): IncidentDeliveryWorker {
+  const {
+    store,
+    tenant,
+    provider,
+    loadIncident,
+    prepare,
+    claimLimit = 20,
+    leaseMs = 300000,
+    pollIntervalMs = 60000,
+    maxErrorLength = 500,
+    backoff = exponentialBackoff({ baseMs: 60000, maxMs: 3600000 }),
+    now = Date.now,
+    onError,
+    onComplete,
+    onFailed,
+  } = options;
+  const issues = workerIssues((path) =>
+    path
+      .split(".")
+      .reduce<unknown>((v, k) => (v as Record<string, unknown>)?.[k], options),
   );
-
-export const createIncidentDeliveryWorker = <TPayload>({
-  backoff = exponentialBackoff({
-    baseMs: DEFAULT_RETRY_BASE_MS,
-    maxMs: DEFAULT_RETRY_MAX_MS,
-  }),
-  claimLimit = DEFAULT_CLAIM_LIMIT,
-  deliver,
-  leaseMs = DEFAULT_LEASE_MS,
-  maxErrorLength = DEFAULT_MAX_ERROR_LENGTH,
-  now = Date.now,
-  onComplete,
-  onError,
-  onFailed,
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  prepare,
-  store,
-  tenant = "control-plane",
-}: CreateIncidentDeliveryWorkerOptions<TPayload>): IncidentDeliveryWorker => {
-  let active = 0;
-  let claimed = 0;
-  let completed = 0;
-  let draining = false;
-  let failed = 0;
-  let lastRunMs = 0;
-  let preparations = 0;
-  let running = false;
-  let runs = 0;
-
-  const reportError = async (
-    error: unknown,
-    delivery?: LeasedDelivery<TPayload>,
-  ) => {
+  ensure(!issues.length, issues.join(" "));
+  for (const fn of [
+    provider.deliver,
+    loadIncident,
+    store.suppress,
+    store.pageStatus,
+    store.claim,
+    store.complete,
+    store.fail,
+    now,
+    backoff,
+  ])
+    ensure(typeof fn === "function", "Missing delivery function");
+  const providerId = provider.id,
+    send = provider.deliver.bind(provider);
+  const stats = {
+    suppressed: 0,
+    deferred: 0,
+    active: 0,
+    claimed: 0,
+    completed: 0,
+    failed: 0,
+    draining: false,
+    lastRunMs: 0,
+    preparations: 0,
+    runs: 0,
+    uncertain: 0,
+    storeErrors: 0,
+    timeouts: 0,
+  };
+  const clock = () => {
+    const at = now();
+    ensure(whole(at, 0), "Invalid delivery clock");
+    return at;
+  };
+  const report = async (error: unknown, d?: LeasedDelivery<P>) => {
     try {
-      await onError?.(error, delivery);
+      await onError?.(error, d);
     } catch {
-      // Error observers are diagnostics and cannot change delivery state.
+      /* Diagnostics cannot change delivery state. */
     }
   };
-
-  const processDelivery = async (delivery: LeasedDelivery<TPayload>) => {
-    active += 1;
-    const controller = new AbortController();
+  let current: Promise<number> | undefined;
+  async function processDelivery(d: LeasedDelivery<P>) {
+    stats.active++;
     try {
-      await deliver(delivery, controller.signal);
-      await store.complete(delivery, now());
-      completed += 1;
+      const remaining = d.leaseUntil - clock();
+      ensure(remaining > 0, "Expired claim");
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await onComplete?.(delivery);
-      } catch (hookError) {
-        await reportError(hookError, delivery);
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => {
+              stats.timeouts++;
+              reject(Error("Delivery lease expired"));
+              controller.abort();
+            },
+            Math.min(remaining, leaseMs),
+          );
+        });
+        const checkAndSend = async () => {
+          const status =
+            d.kind === "recovery"
+              ? await store.pageStatus(d, clock())
+              : undefined;
+          ensure(
+            d.kind === "page" ||
+              status === "pending" ||
+              status === "confirmed" ||
+              status === "none",
+            "Invalid page status",
+          );
+          const state = await loadIncident(d.tenant, d.incidentKey);
+          ensure(
+            state.tenant === tenant &&
+              state.key === d.incidentKey &&
+              whole(state.revision, 0) &&
+              whole(state.episode, 0) &&
+              (state.active === null ||
+                (whole(state.active?.pageRevision) &&
+                  state.active.pageRevision <= state.revision &&
+                  (state.active.status === "open" ||
+                    state.active.status === "acknowledged"))),
+            "Mismatched incident",
+          );
+          ensure(
+            !controller.signal.aborted && clock() < d.leaseUntil,
+            "Expired claim",
+          );
+          if (
+            state.revision < d.revision ||
+            state.episode < d.episode ||
+            status === "pending"
+          )
+            return "defer";
+          const live =
+            state.episode === d.episode &&
+            (d.kind === "page"
+              ? state.active?.status === "open" &&
+                state.active.pageRevision === d.revision
+              : state.active === null && status === "confirmed");
+          if (!live) return "suppress";
+          await send(structuredClone(d.payload), {
+            tenant,
+            providerId,
+            recipient: d.recipient,
+            incidentKey: d.incidentKey,
+            episode: d.episode,
+            kind: d.kind,
+            revision: d.revision,
+            idempotencyKey: d.idempotencyKey,
+            signal: controller.signal,
+          });
+          return "sent";
+        };
+        const outcome = await Promise.race([checkAndSend(), deadline]);
+        if (outcome === "defer") {
+          stats.deferred++;
+          return;
+        }
+        if (outcome === "suppress") {
+          clearTimeout(timer);
+          try {
+            await store.suppress(d, clock());
+            stats.suppressed++;
+          } catch (writeError) {
+            stats.storeErrors++;
+            await report(writeError, d);
+          }
+          return;
+        }
+      } catch (error) {
+        clearTimeout(timer);
+        stats.uncertain++;
+        const message = (
+          error instanceof Error ? error.message : "Delivery failed"
+        ).slice(0, maxErrorLength);
+        const failedAt = clock();
+        if (failedAt < d.leaseUntil) {
+          try {
+            const delay = backoff(d.attempt),
+              nextAttemptAt = failedAt + delay;
+            ensure(
+              whole(delay) && whole(nextAttemptAt),
+              "Invalid delivery backoff",
+            );
+            await store.fail({
+              delivery: d,
+              error: message,
+              failedAt,
+              nextAttemptAt,
+            });
+            stats.failed++;
+            try {
+              await onFailed?.(d, message, nextAttemptAt);
+            } catch (hook) {
+              await report(hook, d);
+            }
+          } catch (writeError) {
+            stats.storeErrors++;
+            await report(writeError, d);
+          }
+        }
+        await report(error, d);
+        return;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      // A lost completion acknowledgement may mean the write already committed.
+      // Leave the durable lease alone. Only a still-pending row will be reclaimed.
+      try {
+        const completedAt = clock();
+        ensure(completedAt < d.leaseUntil, "Completion after expiry");
+        await store.complete(d, completedAt);
+        stats.completed++;
+      } catch (error) {
+        stats.uncertain++;
+        stats.storeErrors++;
+        await report(error, d);
+        return;
+      }
+      try {
+        await onComplete?.(d);
+      } catch (error) {
+        await report(error, d);
       }
     } catch (error) {
-      const message = errorMessage(error, maxErrorLength);
-      const nextAttemptAt = now() + backoff(delivery.attempt);
-      try {
-        await store.fail({
-          delivery,
-          error: message,
-          failedAt: now(),
-          nextAttemptAt,
-        });
-        failed += 1;
-        try {
-          await onFailed?.(delivery, message, nextAttemptAt);
-        } catch (hookError) {
-          await reportError(hookError, delivery);
-        }
-      } catch (storeError) {
-        await reportError(storeError, delivery);
-      }
-      await reportError(error, delivery);
+      await report(error, d);
     } finally {
-      active -= 1;
+      stats.active--;
     }
-  };
-
-  const runOnce = async () => {
-    if (running || draining) return 0;
-    running = true;
-    const startedAt = now();
+  }
+  async function run() {
+    if (stats.draining) return 0;
+    const start = performance.now();
     try {
-      runs += 1;
+      stats.runs++;
       if (prepare) {
         await prepare();
-        preparations += 1;
+        stats.preparations++;
       }
-      const deliveries = await store.claim({
+      if (stats.draining) return 0;
+      const batch = await store.claim({
+        tenant,
+        providerId,
         leaseMs,
         limit: claimLimit,
-        now: now(),
+        now: clock(),
       });
-      claimed += deliveries.length;
-      await Promise.all(deliveries.map(processDelivery));
-
-      return deliveries.length;
+      ensure(batch.length <= claimLimit, "Store exceeded claim limit");
+      const ids = new Set<string>(),
+        keys = new Set<string>();
+      const claims = Array.from(batch, (entry) => {
+        const d = Object.freeze({ ...entry });
+        ensure(
+          d.tenant === tenant &&
+            d.providerId === providerId &&
+            text(d.id) &&
+            text(d.idempotencyKey) &&
+            text(d.leaseToken) &&
+            whole(d.attempt) &&
+            whole(d.leaseUntil) &&
+            whole(d.episode) &&
+            whole(d.revision) &&
+            text(d.recipient) &&
+            text(d.incidentKey) &&
+            (d.kind === "page" || d.kind === "recovery"),
+          "Invalid delivery claim",
+        );
+        ensure(
+          !ids.has(d.id) && !keys.has(d.idempotencyKey),
+          "Duplicate delivery claim",
+        );
+        ids.add(d.id);
+        keys.add(d.idempotencyKey);
+        return d;
+      });
+      stats.claimed += claims.length;
+      if (stats.draining) return 0;
+      await Promise.all(claims.map(processDelivery));
+      return claims.length;
     } catch (error) {
-      await reportError(error);
-
+      await report(error);
       return 0;
     } finally {
-      lastRunMs = Math.max(0, now() - startedAt);
-      running = false;
+      stats.lastRunMs = Math.round(performance.now() - start);
     }
-  };
-
+  }
+  function runOnce() {
+    if (current || stats.draining) return Promise.resolve(0);
+    current = Promise.resolve()
+      .then(run)
+      .finally(() => {
+        current = undefined;
+      });
+    return current;
+  }
   const scheduler = createWakeScheduler({
     catchUp: "once",
-    entries: [
-      {
-        every: pollIntervalMs,
-        id: "incident-deliveries",
-        tenant,
-      },
-    ],
+    entries: [{ every: pollIntervalMs, id: "incident-deliveries", tenant }],
     onError: (error) => {
-      void reportError(error);
+      void report(error);
     },
     tickMs: pollIntervalMs,
     wake: async () => {
       await runOnce();
     },
   });
-
+  function drain() {
+    stats.draining = true;
+    scheduler.drain();
+  }
   return {
+    drain,
     dispose: async () => {
-      draining = true;
-      scheduler.drain();
+      drain();
       await scheduler.stop();
+      await current;
     },
-    drain: () => {
-      draining = true;
-      scheduler.drain();
-    },
-    metrics: () => ({
-      active,
-      claimed,
-      completed,
-      draining,
-      failed,
-      lastRunMs,
-      preparations,
-      runs,
-      scheduler: scheduler.metrics(),
-    }),
+    metrics: () => ({ ...stats, scheduler: scheduler.metrics() }),
     runOnce,
-    start: () => scheduler.start(),
+    start: () => {
+      if (!stats.draining) scheduler.start();
+    },
   };
-};
+}

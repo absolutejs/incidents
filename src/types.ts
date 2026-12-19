@@ -1,52 +1,61 @@
 import type { BackoffStrategy, WakeSchedulerMetrics } from "@absolutejs/queue";
-
-export type IncidentActor = {
-  id: string;
-  type: string;
-};
-
+export type IncidentActor = { id: string; type: string };
 export type IncidentSeverity = "critical" | "info" | "warning";
-
 export type IncidentStatus = "acknowledged" | "open" | "resolved";
-
 export type IncidentTransition =
   | "acknowledged"
   | "escalated"
   | "observed"
   | "opened"
-  | "resolved";
+  | "resolved"
+  | "worsened";
 
-export type LeasedDelivery<TPayload> = {
-  attempt: number;
-  id: string;
-  idempotencyKey: string;
-  payload: TPayload;
+export type DeliveryScope = { tenant: string; providerId: string };
+export type IncidentNotice = {
+  incidentKey: string;
+  episode: number;
+  recipient: string;
+  kind: "page" | "recovery";
+  revision: number;
 };
-
-export type DeliveryClaimOptions = {
+export type IncidentDelivery<P> = DeliveryScope &
+  IncidentNotice & { id: string; payload: P };
+export type LeasedDelivery<P> = Readonly<
+  IncidentDelivery<P> & {
+    attempt: number;
+    idempotencyKey: string;
+    leaseToken: string;
+    leaseUntil: number;
+  }
+>;
+export type DeliveryClaimOptions = DeliveryScope & {
   leaseMs: number;
   limit: number;
   now: number;
 };
-
-export type DeliveryFailure<TPayload> = {
-  delivery: LeasedDelivery<TPayload>;
+export type DeliveryFailure<P> = {
+  delivery: LeasedDelivery<P>;
   error: string;
   failedAt: number;
   nextAttemptAt: number;
 };
-
-export type LeasedDeliveryStore<TPayload> = {
-  claim: (
-    options: DeliveryClaimOptions,
-  ) => Promise<Array<LeasedDelivery<TPayload>>>;
-  complete: (
-    delivery: LeasedDelivery<TPayload>,
-    completedAt: number,
-  ) => Promise<void>;
-  fail: (failure: DeliveryFailure<TPayload>) => Promise<void>;
+export type LeasedDeliveryStore<P> = {
+  contract: 2;
+  pageStatus: (
+    d: LeasedDelivery<P>,
+    now: number,
+  ) => Promise<"confirmed" | "pending" | "none">;
+  suppress: (d: LeasedDelivery<P>, at: number) => Promise<void>;
+  claim: (options: DeliveryClaimOptions) => Promise<LeasedDelivery<P>[]>;
+  complete: (delivery: LeasedDelivery<P>, completedAt: number) => Promise<void>;
+  fail: (failure: DeliveryFailure<P>) => Promise<void>;
 };
-
+export type IncidentDeliveryStore<P> = LeasedDeliveryStore<P> & {
+  enqueue: (
+    delivery: IncidentDelivery<P>,
+    dueAt?: number,
+  ) => Promise<"queued" | "duplicate">;
+};
 export type IncidentDeliveryWorkerMetrics = {
   active: number;
   claimed: number;
@@ -57,34 +66,48 @@ export type IncidentDeliveryWorkerMetrics = {
   preparations: number;
   runs: number;
   scheduler: WakeSchedulerMetrics;
+  suppressed: number;
+  deferred: number;
+  uncertain: number;
+  storeErrors: number;
+  timeouts: number;
 };
-
-export type CreateIncidentDeliveryWorkerOptions<TPayload> = {
+export type IncidentProvider<P> = {
+  id: string;
+  /** The provider must atomically coalesce concurrent and future sends under this key. */
+  keyRetention: "indefinite";
+  deliver: (
+    payload: P,
+    context: IncidentNotice &
+      DeliveryScope & { idempotencyKey: string; signal: AbortSignal },
+  ) => Promise<void>;
+};
+export type CreateIncidentDeliveryWorkerOptions<P> = {
+  loadIncident: (
+    tenant: string,
+    key: string,
+  ) => Promise<import("./lifecycle").IncidentState>;
   backoff?: BackoffStrategy;
   claimLimit?: number;
-  deliver: (
-    delivery: LeasedDelivery<TPayload>,
-    signal: AbortSignal,
-  ) => Promise<void>;
+  provider: IncidentProvider<P>;
   leaseMs?: number;
   maxErrorLength?: number;
   now?: () => number;
-  onComplete?: (delivery: LeasedDelivery<TPayload>) => Promise<void> | void;
+  onComplete?: (delivery: LeasedDelivery<P>) => Promise<void> | void;
   onError?: (
     error: unknown,
-    delivery?: LeasedDelivery<TPayload>,
+    delivery?: LeasedDelivery<P>,
   ) => Promise<void> | void;
   onFailed?: (
-    delivery: LeasedDelivery<TPayload>,
+    delivery: LeasedDelivery<P>,
     error: string,
     nextAttemptAt: number,
   ) => Promise<void> | void;
   pollIntervalMs?: number;
   prepare?: () => Promise<void>;
-  store: LeasedDeliveryStore<TPayload>;
-  tenant?: string;
+  store: LeasedDeliveryStore<P>;
+  tenant: string;
 };
-
 export type IncidentDeliveryWorker = {
   dispose: () => Promise<void>;
   drain: () => void;

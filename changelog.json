@@ -5,6 +5,34 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Stop old workers and reconcile uncertain deliveries before migrating to store contract 2. Supply an indefinitely idempotent provider and authoritative loadIncident. Persist incident revisions and notification intents atomically. See the README migration guide.",
+						"manual": true
+					},
+					"summary": "Manage incident episodes, SLO evidence, acknowledgement and escalation. Fence delivery leases, suppress obsolete pages and require permanently idempotent providers. Add memory and PostgreSQL stores and Doctor checks.",
+					"symbols": [
+						"createIncidentDeliveryWorker",
+						"CreateIncidentDeliveryWorkerOptions",
+						"DeliveryClaimOptions",
+						"LeasedDelivery",
+						"LeasedDeliveryStore",
+						"DeliveryFailure",
+						"IncidentDeliveryWorkerMetrics",
+						"IncidentTransition",
+						"IncidentDeliveryWorker",
+						"IncidentActor",
+						"IncidentSeverity",
+						"IncidentStatus"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.2.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Builds its manifest with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, its settings schema was not recognised by the manifest validator",
 					"symbols": [

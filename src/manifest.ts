@@ -7,7 +7,7 @@ export const manifest = defineManifest<Record<string, never>>()({
     accent: "#ef4444",
     category: "operations",
     description:
-      "Durable incident delivery workers with pluggable stores, multi-replica leases, bounded retries, escalation preparation, crash recovery, and operator metrics.",
+      "Decide incident transitions from verified SLO windows or ordered events. Deliver scoped notifications with fenced leases, stable keys and indefinitely idempotent providers.",
     docsUrl: "https://github.com/absolutejs/incidents",
     name: "@absolutejs/incidents",
     tagline: "Make operational incidents durable, recoverable, and visible.",
