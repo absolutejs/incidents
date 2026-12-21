@@ -50,11 +50,29 @@ export type LeasedDeliveryStore<P> = {
   complete: (delivery: LeasedDelivery<P>, completedAt: number) => Promise<void>;
   fail: (failure: DeliveryFailure<P>) => Promise<void>;
 };
+/** Undelivered notices, counted for the health check that finds pages left
+ *  waiting or failing. Never names an incident or recipient. */
+export type IncidentDeliveryBacklog = {
+  /** Due before `overdueBefore` and still not delivered (a lease that ran out
+   *  counts). */
+  overdue: number;
+  /** When the oldest overdue notice was due, or null. */
+  oldestDueAt: number | null;
+  /** Still undelivered after `retryingAfter` attempts or more. */
+  retrying: number;
+};
+
 export type IncidentDeliveryStore<P> = LeasedDeliveryStore<P> & {
   enqueue: (
     delivery: IncidentDelivery<P>,
     dueAt?: number,
   ) => Promise<"queued" | "duplicate">;
+  /** Optional: what is left undelivered, for `@absolutejs/incidents/health`. */
+  backlog?: (options: {
+    overdueBefore: number;
+    retryingAfter: number;
+    tenant?: string;
+  }) => Promise<IncidentDeliveryBacklog>;
 };
 export type IncidentDeliveryWorkerMetrics = {
   active: number;

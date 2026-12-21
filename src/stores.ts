@@ -159,6 +159,21 @@ export function createMemoryIncidentDeliveryStore<
       ensure(f.nextAttemptAt !== undefined, "Missing retry time");
       settle(f.delivery, f.failedAt, f.nextAttemptAt);
     },
+    async backlog({ overdueBefore, retryingAfter, tenant }) {
+      let overdue = 0,
+        retrying = 0,
+        oldestDueAt: number | null = null;
+      for (const row of rows.values()) {
+        if (row.done || (tenant !== undefined && row.item.tenant !== tenant))
+          continue;
+        if (row.dueAt < overdueBefore) {
+          overdue++;
+          oldestDueAt = Math.min(oldestDueAt ?? row.dueAt, row.dueAt);
+        }
+        if (row.attempt >= retryingAfter) retrying++;
+      }
+      return { oldestDueAt, overdue, retrying };
+    },
   };
 }
 
@@ -292,6 +307,26 @@ export function createPostgresIncidentDeliveryStore<P>(
     async fail(f) {
       ensure(f.nextAttemptAt !== undefined, "Missing retry time");
       await settle(f.delivery, f.failedAt, f.nextAttemptAt, f.error);
+    },
+    async backlog({ overdueBefore, retryingAfter, tenant }) {
+      return runner.transaction(async (c) => {
+        // due_at is also a lease's end, so a lease that ran out long ago
+        // counts as overdue too.
+        const { rows } = await c.query(
+          `SELECT count(*) FILTER (WHERE due_at<$1) AS overdue,
+ min(due_at) FILTER (WHERE due_at<$1) AS oldest,
+ count(*) FILTER (WHERE attempt>=$2) AS retrying
+ FROM absolute_incident_deliveries
+ WHERE completed_at IS NULL AND ($3::text IS NULL OR tenant=$3)`,
+          [overdueBefore, retryingAfter, tenant ?? null],
+        );
+        const row = rows[0];
+        return {
+          oldestDueAt: row?.oldest == null ? null : Number(row.oldest),
+          overdue: Number(row?.overdue ?? 0),
+          retrying: Number(row?.retrying ?? 0),
+        };
+      });
     },
   };
 }

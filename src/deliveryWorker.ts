@@ -5,6 +5,32 @@ import type {
   LeasedDelivery,
 } from "./types";
 import { ensure, text, whole, workerIssues } from "./rules";
+import {
+  beat,
+  recordIncidentsFailure,
+  recordIncidentsProblem,
+  recordIncidentsSuccess,
+  type IncidentsHealthSeries,
+} from "./healthLog";
+
+/* Run one step and record it for `@absolutejs/incidents/health`. */
+const watched = async <Result>(
+  series: IncidentsHealthSeries,
+  key: string,
+  step: () => Promise<Result>,
+): Promise<Result> => {
+  try {
+    const result = await step();
+    recordIncidentsSuccess(series, key);
+    return result;
+  } catch (error) {
+    recordIncidentsFailure(series, key, error);
+    throw error;
+  }
+};
+
+const INVALID_CLAIM =
+  /^(Invalid delivery claim|Duplicate delivery claim|Store exceeded claim limit)$/u;
 
 export function createIncidentDeliveryWorker<P>(
   options: CreateIncidentDeliveryWorkerOptions<P>,
@@ -73,6 +99,10 @@ export function createIncidentDeliveryWorker<P>(
     }
   };
   let current: Promise<number> | undefined;
+  // This worker in the heartbeat registry, for the check that notices a
+  // started worker has stopped running.
+  const heartbeat = {};
+  const identity = { leaseMs, pollIntervalMs, providerId };
   async function processDelivery(d: LeasedDelivery<P>) {
     stats.active++;
     try {
@@ -80,6 +110,10 @@ export function createIncidentDeliveryWorker<P>(
       ensure(remaining > 0, "Expired claim");
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      // Whether the provider has the page, so a failure is put on it, not
+      // on the steps before.
+      let sending = false;
+      const sendKey = `${providerId}:${d.kind}`;
       try {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(
@@ -94,7 +128,9 @@ export function createIncidentDeliveryWorker<P>(
         const checkAndSend = async () => {
           const status =
             d.kind === "recovery"
-              ? await store.pageStatus(d, clock())
+              ? await watched("store", "pageStatus", () =>
+                  store.pageStatus(d, clock()),
+                )
               : undefined;
           ensure(
             d.kind === "page" ||
@@ -103,19 +139,23 @@ export function createIncidentDeliveryWorker<P>(
               status === "none",
             "Invalid page status",
           );
-          const state = await loadIncident(d.tenant, d.incidentKey);
-          ensure(
-            state.tenant === tenant &&
-              state.key === d.incidentKey &&
-              whole(state.revision, 0) &&
-              whole(state.episode, 0) &&
-              (state.active === null ||
-                (whole(state.active?.pageRevision) &&
-                  state.active.pageRevision <= state.revision &&
-                  (state.active.status === "open" ||
-                    state.active.status === "acknowledged"))),
-            "Mismatched incident",
+          const state = await watched("worker", "loadIncident", () =>
+            loadIncident(d.tenant, d.incidentKey),
           );
+          // The host handing back another incident is a bug, not an outage.
+          const matches =
+            state.tenant === tenant &&
+            state.key === d.incidentKey &&
+            whole(state.revision, 0) &&
+            whole(state.episode, 0) &&
+            (state.active === null ||
+              (whole(state.active?.pageRevision) &&
+                state.active.pageRevision <= state.revision &&
+                (state.active.status === "open" ||
+                  state.active.status === "acknowledged")));
+          if (!matches)
+            recordIncidentsProblem("worker", "loadIncident", "invalid");
+          ensure(matches, "Mismatched incident");
           ensure(
             !controller.signal.aborted && clock() < d.leaseUntil,
             "Expired claim",
@@ -133,6 +173,7 @@ export function createIncidentDeliveryWorker<P>(
                 state.active.pageRevision === d.revision
               : state.active === null && status === "confirmed");
           if (!live) return "suppress";
+          sending = true;
           await send(structuredClone(d.payload), {
             tenant,
             providerId,
@@ -144,6 +185,8 @@ export function createIncidentDeliveryWorker<P>(
             idempotencyKey: d.idempotencyKey,
             signal: controller.signal,
           });
+          sending = false;
+          recordIncidentsSuccess("provider", sendKey);
           return "sent";
         };
         const outcome = await Promise.race([checkAndSend(), deadline]);
@@ -154,7 +197,9 @@ export function createIncidentDeliveryWorker<P>(
         if (outcome === "suppress") {
           clearTimeout(timer);
           try {
-            await store.suppress(d, clock());
+            await watched("store", "suppress", () =>
+              store.suppress(d, clock()),
+            );
             stats.suppressed++;
           } catch (writeError) {
             stats.storeErrors++;
@@ -165,6 +210,7 @@ export function createIncidentDeliveryWorker<P>(
       } catch (error) {
         clearTimeout(timer);
         stats.uncertain++;
+        if (sending) recordIncidentsFailure("provider", sendKey, error);
         const message = (
           error instanceof Error ? error.message : "Delivery failed"
         ).slice(0, maxErrorLength);
@@ -177,12 +223,14 @@ export function createIncidentDeliveryWorker<P>(
               whole(delay) && whole(nextAttemptAt),
               "Invalid delivery backoff",
             );
-            await store.fail({
-              delivery: d,
-              error: message,
-              failedAt,
-              nextAttemptAt,
-            });
+            await watched("store", "fail", () =>
+              store.fail({
+                delivery: d,
+                error: message,
+                failedAt,
+                nextAttemptAt,
+              }),
+            );
             stats.failed++;
             try {
               await onFailed?.(d, message, nextAttemptAt);
@@ -204,7 +252,9 @@ export function createIncidentDeliveryWorker<P>(
       try {
         const completedAt = clock();
         ensure(completedAt < d.leaseUntil, "Completion after expiry");
-        await store.complete(d, completedAt);
+        await watched("store", "complete", () =>
+          store.complete(d, completedAt),
+        );
         stats.completed++;
       } catch (error) {
         stats.uncertain++;
@@ -229,17 +279,19 @@ export function createIncidentDeliveryWorker<P>(
     try {
       stats.runs++;
       if (prepare) {
-        await prepare();
+        await watched("worker", "prepare", prepare);
         stats.preparations++;
       }
       if (stats.draining) return 0;
-      const batch = await store.claim({
-        tenant,
-        providerId,
-        leaseMs,
-        limit: claimLimit,
-        now: clock(),
-      });
+      const batch = await watched("store", "claim", () =>
+        store.claim({
+          tenant,
+          providerId,
+          leaseMs,
+          limit: claimLimit,
+          now: clock(),
+        }),
+      );
       ensure(batch.length <= claimLimit, "Store exceeded claim limit");
       const ids = new Set<string>(),
         keys = new Set<string>();
@@ -268,15 +320,19 @@ export function createIncidentDeliveryWorker<P>(
         keys.add(d.idempotencyKey);
         return d;
       });
+      recordIncidentsSuccess("worker", "claim");
       stats.claimed += claims.length;
       if (stats.draining) return 0;
       await Promise.all(claims.map(processDelivery));
       return claims.length;
     } catch (error) {
+      if (error instanceof Error && INVALID_CLAIM.test(error.message))
+        recordIncidentsProblem("worker", "claim", "invalid");
       await report(error);
       return 0;
     } finally {
       stats.lastRunMs = Math.round(performance.now() - start);
+      beat(heartbeat, { ...identity, lastRunAt: now() });
     }
   }
   function runOnce() {
@@ -302,6 +358,7 @@ export function createIncidentDeliveryWorker<P>(
   function drain() {
     stats.draining = true;
     scheduler.drain();
+    beat(heartbeat, { ...identity, running: false });
   }
   return {
     drain,
@@ -313,7 +370,9 @@ export function createIncidentDeliveryWorker<P>(
     metrics: () => ({ ...stats, scheduler: scheduler.metrics() }),
     runOnce,
     start: () => {
-      if (!stats.draining) scheduler.start();
+      if (stats.draining) return;
+      scheduler.start();
+      beat(heartbeat, { ...identity, running: true, startedAt: now() });
     },
   };
 }

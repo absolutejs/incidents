@@ -61,6 +61,30 @@ Persist **every** changed state, including observations without a page. Compare 
 - For SLO 0.2 use applySloIncident(state, { tenant, evaluation, severity, maxAgeMs, burn: false }) for budget-only decisions or provide configured burn pairs. Match key to definition.id. Verified failures open incidents, passes resolve them and warnings hold. Invalid or stale evidence leaves state unchanged. Use a trusted clock for now.
 - When pageId is present, route the page to the appropriate recipients for the level. On resolved, enqueue recovery candidates for destinations paged during the episode. The worker rechecks authoritative state before sending. Only the current open page revision remains eligible. Recovery requires a confirmed page for that tenant, provider, recipient, incident and episode, with no newer episode. A still-leased page can defer recovery until the next lease. Acknowledgement cannot recall a send already in flight.
 
+## Health checks
+
+`@absolutejs/incidents/health` gives `@absolutejs/health` described checks, all for the team. A pager that stops paging is the failure that matters most, so those checks report a major outage.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createIncidentsHealthChecks } from "@absolutejs/incidents/health";
+
+const checker = createHealthChecker({
+  checks: createIncidentsHealthChecks({ store }),
+});
+```
+
+Nothing to wire: `createIncidentDeliveryWorker` records each send, store call and run, and notes when it starts, runs and stops. Messages name provider ids and delivery kinds only, never a tenant, incident, recipient or payload.
+
+| Check                | Fails or warns when                                                                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `incidents_delivery` | Pages can't be sent through the provider. 3 in a row, or half of 5 or more, fails; refused credentials fail at once.                                                                         |
+| `incidents_store`    | The delivery store fails. Missing tables fail at once.                                                                                                                                       |
+| `incidents_worker`   | A started worker hasn't run in three polls (a hung or stopped scheduler), or its runs fail; `loadIncident` or a store handing back something impossible fails at once.                       |
+| `incidents_backlog`  | With a `store` that has `backlog`: notices are more than `overdueAfterMs` (15 min) late, whichever process should send them, or warn while still failing after `retryingAfter` (3) attempts. |
+
+`backlog` is optional on `IncidentDeliveryStore`; the memory and Postgres stores have it. Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `store`, `tenant`, `overdueAfterMs`, `retryingAfter`, `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
+
 ## Migration from 0.1
 
 1. Drain every old worker. Reconcile outstanding leases and uncertain sends against provider records using their original keys. Never automatically re-key uncertain work. Seed current state, episode numbers, acknowledgements, confirmed destinations and pending intents from reviewed history. Keep old records for audit. Avoid overlapping writers during cutover.
