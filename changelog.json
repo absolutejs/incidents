@@ -5,6 +5,31 @@
 		{
 			"changes": [
 				{
+					"detail": "`IncidentDeliveryStore` gains an optional `backlog({ overdueBefore, retryingAfter, tenant? })`, returning how many notices are still undelivered past a time, when the oldest was due, and how many are still undelivered after a number of attempts. The memory and Postgres stores implement it; existing stores keep working without it.",
+					"kind": "added",
+					"summary": "Delivery stores can report what is left undelivered",
+					"symbols": [
+						"IncidentDeliveryStore",
+						"IncidentDeliveryBacklog",
+						"createMemoryIncidentDeliveryStore",
+						"createPostgresIncidentDeliveryStore"
+					]
+				},
+				{
+					"detail": "`@absolutejs/incidents/health` exports `createIncidentsHealthChecks` for `@absolutejs/health`. The delivery worker reported trouble only to an optional `onError` and retries a failing page for ever, so a pager that stopped paging could go unnoticed. `incidents_delivery` (a major outage) shows pages failing to send, refused credentials at once; `incidents_store` the delivery store failing; `incidents_worker` (a major outage) a started worker that hasn't run in three polls, or runs that fail, with impossible claims or incidents failing at once; and, given a store with `backlog`, `incidents_backlog` notices more than 15 min late or still failing after 3 attempts. The worker records everything itself. Messages name provider ids and delivery kinds only. `@absolutejs/health` is an optional peer.",
+					"kind": "added",
+					"summary": "Health checks for paging, the delivery store, the worker and the backlog",
+					"symbols": [
+						"createIncidentsHealthChecks"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Stop old workers and reconcile uncertain deliveries before migrating to store contract 2. Supply an indefinitely idempotent provider and authoritative loadIncident. Persist incident revisions and notification intents atomically. See the README migration guide.",
