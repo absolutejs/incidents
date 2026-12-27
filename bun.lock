@@ -6,9 +6,9 @@
       "name": "@absolutejs/incidents",
       "dependencies": {
         "@absolutejs/manifest": "^0.10.0",
-        "@absolutejs/queue": "^0.10.3",
-        "@absolutejs/reliability": "0.2.0",
-        "@absolutejs/slo": "0.2.0",
+        "@absolutejs/queue": ">=0.14.0 <0.17.0",
+        "@absolutejs/reliability": "^0.2.0",
+        "@absolutejs/slo": "^0.2.0",
         "typebox": "^1.4.8",
       },
       "devDependencies": {
@@ -37,17 +37,19 @@
 
     "@absolutejs/doctor": ["@absolutejs/doctor@0.44.0", "", { "dependencies": { "@absolutejs/agent-conformance": "0.16.0", "@absolutejs/manifest": "^0.10.0", "@babel/parser": "7.29.20", "@babel/traverse": "7.29.20", "jsonc-parser": "3.3.1", "semver": "^7", "typebox": "^1.4.8" }, "bin": { "absolute-doctor": "dist/cli.js" } }, "sha512-seXnhayd7AkClvLYtDYScrcx5fONAluUIcvK+Pzk10NF4np7LZzE+zhgOAYv5D/OVn652Yd0dMGphTrdRO7duA=="],
 
+    "@absolutejs/handoff": ["@absolutejs/handoff@0.1.2", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" } }, "sha512-Gp6/JAqKQbKESDm/3QLDh9t7QPbllz7u/vgmXrIR3WrPFAlAGOyjOwFLtRlR2xpFiqYv9tODi1NcJENsFoWK1Q=="],
+
     "@absolutejs/health": ["@absolutejs/health@0.7.0", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" }, "peerDependencies": { "elysia": "^2.0.0-rc.0" }, "optionalPeers": ["elysia"] }, "sha512-YwVdvUzld3Yy/pSi0T82/iroqI4n+JIQMqy6LqGJSSyoXIvpJYO0WFZ+MJtJLRzfpLXwDmwi3Bcoh5gQLk7YnQ=="],
 
     "@absolutejs/manifest": ["@absolutejs/manifest@0.10.0", "", { "peerDependencies": { "typebox": ">=1.3.0 <2" }, "bin": { "absolute-manifest": "dist/cli.js" } }, "sha512-aBzi7PPFfEl51DdJfB2XXT5KHBiLlB0KeNHsU68XnfeqZmjOtFdxlcxYjbGep94sDTCgAbapNLCT+D4azDL5Eg=="],
 
-    "@absolutejs/queue": ["@absolutejs/queue@0.10.3", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "@absolutejs/telemetry": ">=0.2.0 <0.4.0", "typebox": "^1.4.8" }, "peerDependencies": { "elysia": "^2.0.0-rc.0" } }, "sha512-q/snAtU5i/+XLFy2YIeWMzNspmMbHEyw7awrqzW7gm2VTjunNRrVCgLBqURjY7JoYlv0IAohc2812+m8WqDU0w=="],
+    "@absolutejs/queue": ["@absolutejs/queue@0.16.2", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "@absolutejs/reliability": "0.2.3", "@absolutejs/telemetry": "^0.5.0", "typebox": "^1.4.8" }, "peerDependencies": { "@absolutejs/health": ">=0.6.0 <1.0.0", "elysia": "^2.0.0-rc.0" }, "optionalPeers": ["@absolutejs/health"] }, "sha512-Gg3aHnZIDI3fopRnkYQiNK2A84/xfAlfK4ZTwennn/XoOmgPuH6ETL9oYBk28xAYwXX09HZKd3PA05H5Ga++SA=="],
 
     "@absolutejs/reliability": ["@absolutejs/reliability@0.2.0", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" } }, "sha512-xDERJ9rIMFe5B1DP3JS8FhhcAFRVes2h0+SMDiQEuoiqBh/4Npt4W4eN9YBCxpbsnkPYpXQvgw+MlccDhAHwGw=="],
 
     "@absolutejs/slo": ["@absolutejs/slo@0.2.0", "", {}, "sha512-6HfF8LkiD+eZcxOS/B67+XiHc7SS4kR6T0iQPf9+zKB7nSO0dK5NInFie+/2cyLTtUxZ9bQholEx8ikBze6aCA=="],
 
-    "@absolutejs/telemetry": ["@absolutejs/telemetry@0.2.0", "", {}, "sha512-4Xh9lShoa1QrSvzRRjIR/5h5pqed60Wc6SLliCkoGjZd8XOtQM3tP4aKTA3LgQ22tUDmxpcZitRzuDU9dMX9Fw=="],
+    "@absolutejs/telemetry": ["@absolutejs/telemetry@0.5.0", "", { "dependencies": { "@absolutejs/handoff": "^0.1.1" }, "peerDependencies": { "@absolutejs/health": ">=0.6.0 <0.8.0", "drizzle-orm": ">=1.0.0-rc.6 <2" }, "optionalPeers": ["@absolutejs/health", "drizzle-orm"] }, "sha512-Rjon6XucJWRdB14T/H5HtmEQpnXvG/fm2Udd81SGfHDVDgx5NaPBJrQ36VAVRjNyxCJrh+3rPwP+Wo55ze8lYg=="],
 
     "@babel/code-frame": ["@babel/code-frame@7.29.20", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.20", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA=="],
 
@@ -142,6 +144,8 @@
     "undici-types": ["undici-types@8.3.0", "", {}, "sha512-j375ScV60dom+YkPFIfTLcOiPxkN/buHz5GobjLhixFuANaNs3C9l4GmrWqejgXWJ7BbJcFYpTEUkS1Ge8bpZQ=="],
 
     "xtend": ["xtend@4.0.2", "", {}, "sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ=="],
+
+    "@absolutejs/queue/@absolutejs/reliability": ["@absolutejs/reliability@0.2.3", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" }, "peerDependencies": { "@absolutejs/health": ">=0.6.0 <0.8.0" }, "optionalPeers": ["@absolutejs/health"] }, "sha512-jecp94uioEo16vKC90R0ibYujrWXVSOcy/6MqqVfPE1GhTie2WGUULYHyHqpblI+MlaxhoE+X4UtPVQsWL4wQA=="],
 
     "@babel/generator/@babel/parser": ["@babel/parser@7.29.21", "", { "dependencies": { "@babel/types": "^7.29.20" }, "bin": { "parser": "bin/babel-parser.js" } }, "sha512-PBD4t1z/yythmTKxpfqMBzoILri96GfWiGk/oB9N6D9dRdX+8MRgv7SWuS2JKGMgqzPv8OmCRjQndxa0y9km7Q=="],
   }

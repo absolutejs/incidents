@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Accepts Queue 0.14 to 0.16 and any Reliability or SLO 0.2, so an app keeps one copy of each. The old range allowed only Queue 0.10, which left a second, older Queue in every app on a newer one.",
+					"symbols": [
+						"createIncidentDeliveryWorker"
+					]
+				}
+			],
+			"date": "2026-12-27",
+			"version": "0.3.1"
+		},
+		{
+			"changes": [
+				{
 					"detail": "`IncidentDeliveryStore` gains an optional `backlog({ overdueBefore, retryingAfter, tenant? })`, returning how many notices are still undelivered past a time, when the oldest was due, and how many are still undelivered after a number of attempts. The memory and Postgres stores implement it; existing stores keep working without it.",
 					"kind": "added",
 					"summary": "Delivery stores can report what is left undelivered",
