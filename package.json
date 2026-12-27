@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/incidents",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Incident lifecycle, SLO decisions and idempotent delivery workers with fenced leases.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -58,9 +58,9 @@
   },
   "dependencies": {
     "@absolutejs/manifest": "^0.10.0",
-    "@absolutejs/queue": "^0.10.3",
-    "@absolutejs/reliability": "0.2.0",
-    "@absolutejs/slo": "0.2.0",
+    "@absolutejs/queue": ">=0.14.0 <0.17.0",
+    "@absolutejs/reliability": "^0.2.0",
+    "@absolutejs/slo": "^0.2.0",
     "typebox": "^1.4.8"
   },
   "peerDependencies": {
